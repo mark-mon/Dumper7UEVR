@@ -29,7 +29,7 @@ namespace
 			return false;
 		}
 
-		const int32 Index = *reinterpret_cast<const int32*>(Address + Off::UObject::Index);
+		const int32 Index = Object.GetIndex();
 		if (Index < 0 || Index >= ObjectArray::Num() || ObjectArray::GetByIndex(Index).GetAddress() != Object.GetAddress())
 			return false;
 
@@ -55,6 +55,58 @@ namespace
 		return TryGetCurrentGeneratorObjectCastFlags(Object, CastFlags, &CurrentIndex) &&
 			CurrentIndex == ExpectedIndex &&
 			(static_cast<uint64>(CastFlags) & static_cast<uint64>(RequiredFlags)) != 0;
+	}
+
+	bool IsUsableGeneratorClass(UEClass Class)
+	{
+		if (!Class)
+			return false;
+		if (!ObjectArray::UsesExternalObjectAccess())
+			return true;
+
+		EClassCastFlags CastFlags{};
+		int32 Index = -1;
+		return TryGetCurrentGeneratorObjectCastFlags(Class, CastFlags, &Index) &&
+			(CastFlags & EClassCastFlags::Class) &&
+			StructManager::GetStructInfos().contains(Index);
+	}
+
+	bool IsKnownCppPropertyType(EClassCastFlags Flags)
+	{
+		// Keep this list in sync with GetMemberTypeStringWithoutConst's supported branches.
+		return (Flags & EClassCastFlags::ByteProperty) ||
+			(Flags & EClassCastFlags::UInt16Property) ||
+			(Flags & EClassCastFlags::UInt32Property) ||
+			(Flags & EClassCastFlags::UInt64Property) ||
+			(Flags & EClassCastFlags::Int8Property) ||
+			(Flags & EClassCastFlags::Int16Property) ||
+			(Flags & EClassCastFlags::IntProperty) ||
+			(Flags & EClassCastFlags::Int64Property) ||
+			(Flags & EClassCastFlags::FloatProperty) ||
+			(Flags & EClassCastFlags::DoubleProperty) ||
+			(Flags & EClassCastFlags::ClassProperty) ||
+			(Flags & EClassCastFlags::NameProperty) ||
+			(Flags & EClassCastFlags::StrProperty) ||
+			(Flags & EClassCastFlags::TextProperty) ||
+			(Flags & EClassCastFlags::BoolProperty) ||
+			(Flags & EClassCastFlags::StructProperty) ||
+			(Flags & EClassCastFlags::ArrayProperty) ||
+			(Flags & EClassCastFlags::WeakObjectProperty) ||
+			(Flags & EClassCastFlags::LazyObjectProperty) ||
+			(Flags & EClassCastFlags::SoftClassProperty) ||
+			(Flags & EClassCastFlags::SoftObjectProperty) ||
+			(Flags & EClassCastFlags::ObjectProperty) ||
+			(Settings::EngineCore::bEnableEncryptedObjectPropertySupport && (Flags & EClassCastFlags::ObjectPropertyBase)) ||
+			(Flags & EClassCastFlags::MapProperty) ||
+			(Flags & EClassCastFlags::SetProperty) ||
+			(Flags & EClassCastFlags::EnumProperty) ||
+			(Flags & EClassCastFlags::InterfaceProperty) ||
+			(Flags & EClassCastFlags::DelegateProperty) ||
+			(Flags & EClassCastFlags::MulticastInlineDelegateProperty) ||
+			(Flags & EClassCastFlags::FieldPathProperty) ||
+			(Flags & EClassCastFlags::OptionalProperty) ||
+			(Flags & EClassCastFlags::Utf8StrProperty) ||
+			(Flags & EClassCastFlags::AnsiStrProperty);
 	}
 }
 
@@ -1047,6 +1099,21 @@ std::string CppGenerator::GetMemberTypeStringWithoutConst(UEProperty Member, int
 	auto [Class, FieldClass] = Member.GetClass();
 
 	EClassCastFlags Flags = Class ? Class.GetCastFlags() : FieldClass.GetCastFlags();
+	auto UsableClass = [Member](UEClass Candidate) -> bool
+	{
+		if (IsUsableGeneratorClass(Candidate))
+			return true;
+
+		if (Candidate && ObjectArray::UsesExternalObjectAccess())
+		{
+			static int Reported = 0;
+			if (Reported++ < 16)
+				Generator::ReportProgress(std::format(
+					"C++ SDK: unresolved class reference property={:p} target={:p}; using UObject type",
+					Member.GetAddress(), Candidate.GetAddress()));
+		}
+		return false;
+	};
 
 	if (Flags & EClassCastFlags::ByteProperty)
 	{
@@ -1101,7 +1168,10 @@ std::string CppGenerator::GetMemberTypeStringWithoutConst(UEProperty Member, int
 	else if (Flags & EClassCastFlags::ClassProperty)
 	{
 		if (Member.HasPropertyFlags(EPropertyFlags::UObjectWrapper))
-			return std::format("TSubclassOf<class {}>", GetStructPrefixedName(Member.Cast<UEClassProperty>().GetMetaClass()));
+		{
+			UEClass MetaClass = Member.Cast<UEClassProperty>().GetMetaClass();
+			return std::format("TSubclassOf<class {}>", UsableClass(MetaClass) ? GetStructPrefixedName(MetaClass) : "UObject");
+		}
 
 		return "class UClass*";
 	}
@@ -1136,42 +1206,42 @@ std::string CppGenerator::GetMemberTypeStringWithoutConst(UEProperty Member, int
 	}
 	else if (Flags & EClassCastFlags::WeakObjectProperty)
 	{
-		if (UEClass PropertyClass = Member.Cast<UEWeakObjectProperty>().GetPropertyClass())
+		if (UEClass PropertyClass = Member.Cast<UEWeakObjectProperty>().GetPropertyClass(); UsableClass(PropertyClass))
 			return std::format("TWeakObjectPtr<class {}>", GetStructPrefixedName(PropertyClass));
 
 		return "TWeakObjectPtr<class UObject>";
 	}
 	else if (Flags & EClassCastFlags::LazyObjectProperty)
 	{
-		if (UEClass PropertyClass = Member.Cast<UELazyObjectProperty>().GetPropertyClass())
+		if (UEClass PropertyClass = Member.Cast<UELazyObjectProperty>().GetPropertyClass(); UsableClass(PropertyClass))
 			return std::format("TLazyObjectPtr<class {}>", GetStructPrefixedName(PropertyClass));
 
 		return "TLazyObjectPtr<class UObject>";
 	}
 	else if (Flags & EClassCastFlags::SoftClassProperty)
 	{
-		if (UEClass PropertyClass = Member.Cast<UESoftClassProperty>().GetPropertyClass())
+		if (UEClass PropertyClass = Member.Cast<UESoftClassProperty>().GetPropertyClass(); UsableClass(PropertyClass))
 			return std::format("TSoftClassPtr<class {}>", GetStructPrefixedName(PropertyClass));
 
 		return "TSoftClassPtr<class UObject>";
 	}
 	else if (Flags & EClassCastFlags::SoftObjectProperty)
 	{
-		if (UEClass PropertyClass = Member.Cast<UESoftObjectProperty>().GetPropertyClass())
+		if (UEClass PropertyClass = Member.Cast<UESoftObjectProperty>().GetPropertyClass(); UsableClass(PropertyClass))
 			return std::format("TSoftObjectPtr<class {}>", GetStructPrefixedName(PropertyClass));
 
 		return "TSoftObjectPtr<class UObject>";
 	}
 	else if (Flags & EClassCastFlags::ObjectProperty)
 	{
-		if (UEClass PropertyClass = Member.Cast<UEObjectProperty>().GetPropertyClass())
+		if (UEClass PropertyClass = Member.Cast<UEObjectProperty>().GetPropertyClass(); UsableClass(PropertyClass))
 			return std::format("class {}*", GetStructPrefixedName(PropertyClass));
 
 		return "class UObject*";
 	}
 	else if (Settings::EngineCore::bEnableEncryptedObjectPropertySupport && Flags & EClassCastFlags::ObjectPropertyBase)
 	{
-		if (UEClass PropertyClass = Member.Cast<UEObjectProperty>().GetPropertyClass())
+		if (UEClass PropertyClass = Member.Cast<UEObjectProperty>().GetPropertyClass(); UsableClass(PropertyClass))
 			return std::format("TEncryptedObjPtr<class {}>", GetStructPrefixedName(PropertyClass));
 
 		return "TEncryptedObjPtr<class UObject>";
@@ -1202,7 +1272,7 @@ std::string CppGenerator::GetMemberTypeStringWithoutConst(UEProperty Member, int
 	}
 	else if (Flags & EClassCastFlags::InterfaceProperty)
 	{
-		if (UEClass PropertyClass = Member.Cast<UEInterfaceProperty>().GetPropertyClass())
+		if (UEClass PropertyClass = Member.Cast<UEInterfaceProperty>().GetPropertyClass(); UsableClass(PropertyClass))
 			return std::format("TScriptInterface<class {}>", GetStructPrefixedName(PropertyClass));
 
 		return "TScriptInterface<class IInterface>";
@@ -1225,7 +1295,7 @@ std::string CppGenerator::GetMemberTypeStringWithoutConst(UEProperty Member, int
 	{
 		if (Settings::Internal::bIsObjPtrInsteadOfFieldPathProperty)
 		{
-			if (UEClass PropertyClass = Member.Cast<UEObjectProperty>().GetPropertyClass())
+			if (UEClass PropertyClass = Member.Cast<UEObjectProperty>().GetPropertyClass(); UsableClass(PropertyClass))
 				return std::format("class {}*", GetStructPrefixedName(PropertyClass));
 
 			return "class UObject*";
@@ -1343,11 +1413,13 @@ std::unordered_map<std::string, UEProperty> CppGenerator::GetUnknownProperties()
 
 		for (UEProperty Prop : Obj.Cast<UEStruct>().GetProperties())
 		{
-			bool bIsUnknownProperty = false;
-			const std::string TypeName = GetMemberTypeStringWithoutConst(Prop, -1, &bIsUnknownProperty);
+			auto [Class, FieldClass] = Prop.GetClass();
+			const EClassCastFlags Flags = Class ? Class.GetCastFlags() : FieldClass.GetCastFlags();
+			if (IsKnownCppPropertyType(Flags))
+				continue;
 
-			if (bIsUnknownProperty)
-				PropertiesWithNames[TypeName] = Prop;
+			const std::string TypeName = (Class ? Class.GetCppName() : FieldClass.GetCppName()) + "_";
+			PropertiesWithNames[TypeName] = Prop;
 		}
 	}
 

@@ -293,7 +293,8 @@ int32 UEObject::GetIndex() const
 	if (!Object)
 		return -1;
 
-	return *reinterpret_cast<int32*>(Object + Off::UObject::Index);
+	return ObjectArray::NormalizeExternalIndex(
+		*reinterpret_cast<int32*>(Object + Off::UObject::Index), Object);
 }
 
 UEClass UEObject::GetClass() const

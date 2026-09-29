@@ -1,5 +1,8 @@
 #include "Wrappers/StructWrapper.h"
 #include "Managers/MemberManager.h"
+#include "Generators/Generator.h"
+#include "OffsetFinder/Offsets.h"
+#include "Platform.h"
 
 StructWrapper::StructWrapper(const PredefinedStruct* const Predef)
     : PredefStruct(Predef), InfoHandle()
@@ -35,7 +38,39 @@ std::string StructWrapper::GetFullName() const
 
 StructWrapper StructWrapper::GetSuper() const
 {
-    return bIsUnrealStruct ? StructWrapper(Struct.GetSuper()) : PredefStruct->Super;
+    if (!bIsUnrealStruct)
+        return PredefStruct->Super;
+
+    UEStruct Super = Struct.GetSuper();
+    if (Super && ObjectArray::UsesExternalObjectAccess())
+    {
+        const auto* Address = static_cast<const uint8*>(Super.GetAddress());
+        if (Address == nullptr ||
+            Platform::IsBadReadPtr(Address + Off::UObject::Index) ||
+            Platform::IsBadReadPtr(Address + Off::UObject::Index + sizeof(int32) - 1))
+        {
+            Super = nullptr;
+        }
+        else
+        {
+            const int32 Index = Super.GetIndex();
+            if (Index < 0 || !StructManager::GetStructInfos().contains(Index) ||
+                ObjectArray::GetByIndex(Index).GetAddress() != Super.GetAddress())
+            {
+                Super = nullptr;
+            }
+        }
+
+        if (!Super)
+        {
+            static int Reported = 0;
+            if (Reported++ < 16)
+                Generator::ReportProgress("SDK: unresolved superclass for struct index " +
+                    std::to_string(Struct.GetIndex()) + "; omitting inheritance");
+        }
+    }
+
+    return StructWrapper(Super);
 }
 
 MemberManager StructWrapper::GetMembers() const

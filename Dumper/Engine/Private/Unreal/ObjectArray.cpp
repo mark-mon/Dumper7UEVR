@@ -97,7 +97,8 @@ namespace
 		if (Address == nullptr)
 			return false;
 
-		const int32 Index = *reinterpret_cast<const int32*>(Address + Off::UObject::Index);
+		const int32 Index = ObjectArray::NormalizeExternalIndex(
+			*reinterpret_cast<const int32*>(Address + Off::UObject::Index), Address);
 		if (Index < 0 || Index >= ObjectArray::Num() || (ExpectedIndex >= 0 && Index != ExpectedIndex))
 			return false;
 
@@ -143,7 +144,8 @@ namespace
 			return false;
 		}
 
-		const int32 Index = *reinterpret_cast<const int32*>(Address + Off::UObject::Index);
+		const int32 Index = ObjectArray::NormalizeExternalIndex(
+			*reinterpret_cast<const int32*>(Address + Off::UObject::Index), Address);
 		if (Index < 0 || Index >= ObjectArray::Num() || (ExpectedIndex >= 0 && Index != ExpectedIndex))
 			return false;
 
@@ -826,6 +828,24 @@ std::string ObjectArray::GetInitializationSummary()
 		Off::InSDK::ObjArray::ChunkSize,
 		Off::InSDK::ObjArray::FUObjectItemSize,
 		Off::InSDK::ObjArray::FUObjectItemInitialOffset);
+}
+
+int32 ObjectArray::NormalizeExternalIndex(int32 RawIndex, const void* ObjectAddress)
+{
+	if (RawIndex >= 0 || RawIndex == -1 || !bUsesExternalObjectAccess ||
+		ExternalObjectLookup == nullptr || ObjectAddress == nullptr)
+	{
+		return RawIndex;
+	}
+
+	const uint32 UntaggedIndex = static_cast<uint32>(RawIndex) & 0x7FFFFFFFu;
+	if (UntaggedIndex >= static_cast<uint32>(Num()) ||
+		ExternalObjectLookup(static_cast<int32>(UntaggedIndex)) != ObjectAddress)
+	{
+		return RawIndex;
+	}
+
+	return static_cast<int32>(UntaggedIndex);
 }
 
 template<typename UEType>

@@ -375,7 +375,8 @@ int32_t find_uevr_internal_index_offset(const std::vector<void*>& snapshot)
 		int32_t tested = 0;
 		int32_t matched = 0;
 
-		for (size_t index = 0; index < snapshot.size() && tested < 64; ++index)
+		// Early UE4 object slots can be sparse or contain tagged indices.
+		for (size_t index = 0; index < snapshot.size() && tested < 512; ++index)
 		{
 			const auto* object = static_cast<const uint8_t*>(snapshot[index]);
 			if (object == nullptr || !is_readable_uevr_range(object + offset, sizeof(int32_t)))
@@ -388,7 +389,7 @@ int32_t find_uevr_internal_index_offset(const std::vector<void*>& snapshot)
 				++matched;
 		}
 
-		if (tested >= 16 && matched >= 16 && (matched * 10) >= (tested * 9))
+		if (tested >= 128 && matched >= 128 && (matched * 10) >= (tested * 9))
 			return offset;
 	}
 
@@ -405,6 +406,7 @@ size_t repair_uevr_reflection_snapshot(std::vector<void*>& snapshot)
 
 	const int32_t index_offset = find_uevr_internal_index_offset(snapshot);
 	auto* struct_class = API::get()->find_uobject<API::UClass>(L"Class /Script/CoreUObject.Struct");
+	auto* field_class = API::get()->find_uobject<API::UClass>(L"Class /Script/CoreUObject.Field");
 	if (index_offset < 0 || struct_class == nullptr)
 	{
 		API::get()->log_warn(
@@ -426,22 +428,32 @@ size_t repair_uevr_reflection_snapshot(std::vector<void*>& snapshot)
 	};
 
 	size_t recovered = 0;
-	auto register_reference = [&](API::UObject* object)
+	size_t tagged_recovered = 0;
+	auto register_reference = [&](API::UObject* object, API::UClass* expected_type)
 	{
 		const auto* address = reinterpret_cast<const uint8_t*>(object);
 		if (address == nullptr || !is_readable_uevr_range(address + index_offset, sizeof(int32_t)))
 			return;
 
-		int32_t index = -1;
-		std::memcpy(&index, address + index_offset, sizeof(index));
-		if (index < 0 || static_cast<size_t>(index) >= snapshot.size())
+		int32_t raw_index = -1;
+		std::memcpy(&raw_index, address + index_offset, sizeof(raw_index));
+		if (raw_index == -1)
 			return;
+		const bool tagged = raw_index < 0;
+		const uint32_t index = static_cast<uint32_t>(raw_index) & 0x7FFFFFFFu;
+		if (static_cast<size_t>(index) >= snapshot.size() ||
+			(tagged && (expected_type == nullptr || !try_uevr_is_a(object, expected_type))))
+		{
+			return;
+		}
 
 		void*& slot = snapshot[static_cast<size_t>(index)];
 		if (slot == nullptr)
 		{
 			slot = object;
 			++recovered;
+			if (tagged)
+				++tagged_recovered;
 		}
 	};
 
@@ -456,9 +468,9 @@ size_t repair_uevr_reflection_snapshot(std::vector<void*>& snapshot)
 	{
 		API::UStruct* object = pending_structs[position];
 
-		if (API::UStruct* super = try_get_uevr_super(object); super != nullptr)
+		if (API::UStruct* super = try_get_uevr_super(object); super != nullptr && try_uevr_is_a(super, struct_class))
 		{
-			register_reference(super);
+			register_reference(super, struct_class);
 			queue_struct(super);
 		}
 
@@ -468,7 +480,7 @@ size_t repair_uevr_reflection_snapshot(std::vector<void*>& snapshot)
 			if (!visited_fields.insert(child).second)
 				break;
 
-			register_reference(child);
+			register_reference(child, field_class);
 			if (try_uevr_is_a(child, struct_class))
 				queue_struct(reinterpret_cast<API::UStruct*>(child));
 
@@ -477,9 +489,10 @@ size_t repair_uevr_reflection_snapshot(std::vector<void*>& snapshot)
 	}
 
 	API::get()->log_info(
-		"dump.dll: repaired UEVR reflection snapshot index_offset=0x%X recovered=%zu structs=%zu",
+		"dump.dll: repaired UEVR reflection snapshot index_offset=0x%X recovered=%zu tagged=%zu structs=%zu",
 		index_offset,
 		recovered,
+		tagged_recovered,
 		pending_structs.size());
 	return recovered;
 }

@@ -41,7 +41,7 @@ namespace
 			return false;
 		}
 
-		const int32 Index = *reinterpret_cast<const int32*>(Address + Off::UObject::Index);
+		const int32 Index = Object.GetIndex();
 		if (Index < 0 || Index >= ObjectArray::Num() ||
 			ObjectArray::GetByIndex(Index).GetAddress() != Object.GetAddress())
 		{

@@ -75,6 +75,8 @@ public:
 	{
 		return bUsesExternalObjectAccess;
 	}
+	// Accept a tagged index only when the external snapshot maps it back to this object.
+	static int32 NormalizeExternalIndex(int32 RawIndex, const void* ObjectAddress);
 
 	static std::string GetInitializationSummary();
 
